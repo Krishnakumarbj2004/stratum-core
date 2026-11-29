@@ -164,6 +164,13 @@ func (s *APIServer) RegisterRoutes() error {
 	mux.HandleFunc("/api/relevance/load-path", s.handleRelevanceLoadPath)
 	mux.HandleFunc("/api/relevance/import-results", s.handleRelevanceImportResults)
 	mux.HandleFunc("/api/relevance/push-kaggle", s.handleRelevancePushKaggle)
+	mux.HandleFunc("/api/relevance/kaggle/settings", s.handleRelevanceKaggleSettings)
+	mux.HandleFunc("/api/relevance/kaggle/run", s.handleRelevanceKaggleRun)
+	mux.HandleFunc("/api/relevance/kaggle/fetch", s.handleRelevanceKaggleFetch)
+	mux.HandleFunc("/api/relevance/kaggle/cancel", s.handleRelevanceKaggleCancel)
+	mux.HandleFunc("/api/relevance/kaggle/job", s.handleRelevanceKaggleJob)
+	mux.HandleFunc("/api/relevance/results", s.handleRelevanceResults)
+	mux.HandleFunc("/api/relevance/predictions", s.handleRelevancePredictions)
 
 	// Get sub-filesystem for frontend assets
 	subFS, err := fs.Sub(frontendFS, "dist")

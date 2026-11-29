@@ -256,6 +256,7 @@ export function Export() {
   // Update filenames when activeProject changes
   useEffect(() => {
     if (activeProject && activeProject !== 'default') {
+      // eslint-disable-next-line react-hooks/set-state-in-effect
       setSqliteName(`${activeProject}_enriched.db`)
       setDuckdbName(`${activeProject}_enriched.duckdb`)
       setSqlName(`${activeProject}_enriched.sql`)
@@ -291,6 +292,7 @@ export function Export() {
   }, [activeProject])
 
   useEffect(() => {
+    // eslint-disable-next-line react-hooks/set-state-in-effect
     fetchFiles()
   }, [fetchFiles])
 
@@ -559,10 +561,10 @@ export function Export() {
         <div className="flex items-center gap-2.5 shrink-0 flex-wrap">
           <Link
             to="/relevance"
-            className="flex items-center gap-1.5 px-3 py-1.5 rounded text-xs font-mono font-bold border border-purple-200 dark:border-purple-800 bg-purple-50 dark:bg-purple-950/30 text-purple-700 dark:text-purple-300 hover:bg-purple-100 dark:hover:bg-purple-900/50 cursor-pointer transition shadow-xs"
-            title="Open Relevance Check Studio (BERT on Kaggle)"
+            className="flex items-center gap-1.5 px-3 py-1.5 rounded text-xs font-mono font-bold border border-zinc-900 dark:border-zinc-100 bg-zinc-950 dark:bg-zinc-50 text-white dark:text-zinc-950 hover:bg-zinc-800 dark:hover:bg-zinc-200 cursor-pointer transition shadow-xs"
+            title="Open Relevance Check (BERT on Kaggle)"
           >
-            <Sparkles className="h-3 w-3 text-purple-600 dark:text-purple-400" />
+            <Sparkles className="h-3 w-3" />
             <span>Relevance Check (BERT) &rarr;</span>
           </Link>
           <button
