@@ -30,6 +30,7 @@ import {
   Bookmark,
   Globe,
   RefreshCw,
+  Zap,
 } from 'lucide-react'
 
 interface ScoredKeyword {
@@ -541,7 +542,39 @@ export function Ingest() {
   const [anchorsTotal, setAnchorsTotal] = useState<number | null>(null)
   const [anchorsMatched, setAnchorsMatched] = useState<number | null>(null)
   const [anchorsMissing, setAnchorsMissing] = useState<string[]>([])
-  const [checkAnchors, setCheckAnchors] = useState(true)
+  const [copiedMissingAnchors, setCopiedMissingAnchors] = useState(false)
+  const [checkAnchors, setCheckAnchors] = useState(false)
+
+  const preflightEstimator = useMemo(() => {
+    const cleanKw = keywords.trim()
+    const encLen = encodeURIComponent(cleanKw).length
+    const activeTopics = topics
+      .split('\n')
+      .map((t) => t.trim())
+      .filter((t) => t && !t.startsWith('#'))
+    const activeAnchors = anchors
+      .split('\n')
+      .map((a) => a.trim())
+      .filter((a) => a && !a.startsWith('#'))
+    const kwChunks = Math.max(1, Math.ceil(encLen / 3500))
+    const topicBatches = activeTopics.length > 0 ? Math.max(1, Math.ceil(activeTopics.length / 35)) : 1
+    const countCalls = kwChunks * topicBatches
+    const anchorCalls = checkAnchors && activeAnchors.length > 0 ? Math.ceil(activeAnchors.length / 40) : 0
+    const totalCalls = countCalls + anchorCalls
+    const isPolitePool = !apiKeysStr.trim()
+
+    return {
+      encLen,
+      isLengthWarning: encLen > 3200 && encLen <= 3800,
+      isLengthDanger: encLen > 3800,
+      activeTopicsCount: activeTopics.length,
+      activeAnchorsCount: activeAnchors.length,
+      countCalls,
+      anchorCalls,
+      totalCalls,
+      isPolitePool,
+    }
+  }, [keywords, topics, anchors, checkAnchors, apiKeysStr])
   const [downloadingSample, setDownloadingSample] = useState(false)
   const [sampleModalConfig, setSampleModalConfig] = useState<{
     defaultSize: number
@@ -749,8 +782,45 @@ export function Ingest() {
 
   // Navigation & Tab States
   const [activeTab, setActiveTab] = useState<'keywords' | 'topics' | 'execution' | 'imputation'>(
-    'keywords',
+    () => {
+      if (typeof window !== 'undefined') {
+        const urlParams = new URLSearchParams(window.location.search)
+        const tabParam = urlParams.get('tab')
+        if (
+          tabParam === 'keywords' ||
+          tabParam === 'topics' ||
+          tabParam === 'execution' ||
+          tabParam === 'imputation'
+        ) {
+          return tabParam
+        }
+        const savedTab = localStorage.getItem('stratum_ingest_tab')
+        if (
+          savedTab === 'keywords' ||
+          savedTab === 'topics' ||
+          savedTab === 'execution' ||
+          savedTab === 'imputation'
+        ) {
+          return savedTab
+        }
+      }
+      return 'keywords'
+    },
   )
+
+  const handleTabChange = (tab: 'keywords' | 'topics' | 'execution' | 'imputation') => {
+    setActiveTab(tab)
+    if (typeof window !== 'undefined') {
+      try {
+        localStorage.setItem('stratum_ingest_tab', tab)
+        const url = new URL(window.location.href)
+        url.searchParams.set('tab', tab)
+        window.history.replaceState({}, '', url.toString())
+      } catch (e) {
+        console.error('Failed to persist active tab:', e)
+      }
+    }
+  }
 
   // Imputation Tab States (openalex impute-country)
   interface ImputeFileItem {
@@ -766,6 +836,7 @@ export function Ingest() {
     running: boolean
     progress: number
     logs: string[]
+    input_file?: string
     output_file?: string
     stats?: Record<string, string>
     error?: string
@@ -773,16 +844,30 @@ export function Ingest() {
 
   const [imputeFiles, setImputeFiles] = useState<ImputeFileItem[]>([])
   const [loadingImputeFiles, setLoadingImputeFiles] = useState(false)
-  const [selectedImputeFile, setSelectedImputeFile] = useState('collected_papers.jsonl')
-  const [imputeOutputPath, setImputeOutputPath] = useState('collected_papers_imputed.jsonl')
+  const [selectedImputeFile, setSelectedImputeFile] = useState(() => {
+    if (typeof window !== 'undefined') {
+      return localStorage.getItem('stratum_impute_input_file') || 'collected_papers.jsonl'
+    }
+    return 'collected_papers.jsonl'
+  })
+  const [imputeOutputPath, setImputeOutputPath] = useState(() => {
+    if (typeof window !== 'undefined') {
+      return localStorage.getItem('stratum_impute_output_file') || 'collected_papers_imputed.jsonl'
+    }
+    return 'collected_papers_imputed.jsonl'
+  })
   const [imputeUseROR, setImputeUseROR] = useState(true)
   const [imputeRunning, setImputeRunning] = useState(false)
+  const [isCancellingImpute, setIsCancellingImpute] = useState(false)
   const [imputeLogs, setImputeLogs] = useState<string[]>([])
   const [imputeStats, setImputeStats] = useState<Record<string, string>>({})
   const [imputeOutputFile, setImputeOutputFile] = useState<string | null>(null)
   const [imputeError, setImputeError] = useState<string | null>(null)
   const imputeLogsEndRef = useRef<HTMLDivElement | null>(null)
+  const imputeConsoleContainerRef = useRef<HTMLDivElement | null>(null)
+  const isImputeScrolledUpRef = useRef(false)
   const imputePollIntervalRef = useRef<ReturnType<typeof setInterval> | null>(null)
+  const prevImputeRunningRef = useRef(false)
 
   // Toast Notifications States
   interface Toast {
@@ -1473,30 +1558,42 @@ export function Ingest() {
         const files: ImputeFileItem[] = data.files || []
         setImputeFiles(files)
         if (files.length > 0) {
-          let chosen = ''
           setSelectedImputeFile((prev) => {
             if (prev && files.some((f) => f.name === prev)) {
-              chosen = prev
               return prev
+            }
+            const saved =
+              typeof window !== 'undefined'
+                ? localStorage.getItem('stratum_impute_input_file')
+                : null
+            if (saved && files.some((f) => f.name === saved)) {
+              return saved
             }
             const projRaw = files.find((f) => f.name === `${projName}.jsonl`)
             const projImputed = files.find((f) => f.name === `${projName}_imputed.jsonl`)
             const collected = files.find((f) => f.name === 'collected_papers.jsonl')
             const collectedImputed = files.find((f) => f.name === 'collected_papers_imputed.jsonl')
-            chosen = projRaw
-              ? projRaw.name
-              : projImputed
-                ? projImputed.name
-                : collected
-                  ? collected.name
-                  : collectedImputed
-                    ? collectedImputed.name
-                    : files[0].name
-            return chosen
+            return (
+              projRaw?.name ||
+              projImputed?.name ||
+              collected?.name ||
+              collectedImputed?.name ||
+              files[0].name
+            )
           })
-          const targetName = chosen || files[0].name
-          const stem = targetName.replace(/(_imputed)?\.jsonl$/i, '')
-          setImputeOutputPath(`${stem || projName}_imputed.jsonl`)
+          setImputeOutputPath((prev) => {
+            if (prev && prev.trim()) {
+              return prev
+            }
+            const saved =
+              typeof window !== 'undefined'
+                ? localStorage.getItem('stratum_impute_output_file')
+                : null
+            if (saved && saved.trim()) {
+              return saved
+            }
+            return `${projName}_imputed.jsonl`
+          })
         } else {
           setSelectedImputeFile(`${projName}.jsonl`)
           setImputeOutputPath(`${projName}_imputed.jsonl`)
@@ -1514,19 +1611,103 @@ export function Ingest() {
 
   fetchImputeFilesRef.current = fetchImputeFiles
 
+  const checkImputeStatus = useCallback(async () => {
+    if (!activeProject) return
+    try {
+      const res = await fetch(`/api/impute/status?project=${activeProject}`)
+      if (res.ok) {
+        const st: ImputeStatusResponse = await res.json()
+        setImputeRunning(st.running)
+        if (st.input_file) {
+          setSelectedImputeFile(st.input_file)
+          if (typeof window !== 'undefined') {
+            localStorage.setItem('stratum_impute_input_file', st.input_file)
+          }
+        }
+        if (st.output_file) {
+          setImputeOutputFile(st.output_file)
+          if (st.running) {
+            setImputeOutputPath(st.output_file)
+            if (typeof window !== 'undefined') {
+              localStorage.setItem('stratum_impute_output_file', st.output_file)
+            }
+          }
+        }
+        if (st.logs && st.logs.length > 0) {
+          setImputeLogs(st.logs)
+        }
+        if (st.stats && Object.keys(st.stats).length > 0) {
+          setImputeStats(st.stats)
+        }
+        if (st.error) {
+          setImputeError(st.error)
+        }
+        if (st.running) {
+          prevImputeRunningRef.current = true
+        } else if (prevImputeRunningRef.current) {
+          prevImputeRunningRef.current = false
+          setIsCancellingImpute(false)
+          if (st.logs && st.logs.some((l) => l.includes('[CANCEL]'))) {
+            addToast('info', 'Imputation Cancelled', 'Country imputation was cancelled by user.')
+          } else if (st.error) {
+            addToast('error', 'Imputation Failed', st.error)
+          } else {
+            addToast(
+              'success',
+              'Imputation Complete',
+              `Finished country imputation! File: ${st.output_file || 'output JSONL'}`,
+            )
+            fetchImputeFilesRef.current?.()
+          }
+        }
+      }
+    } catch (err) {
+      console.error('Error checking imputation status:', err)
+    }
+  }, [activeProject, addToast])
+
+  // Check imputation status on mount and when activeProject changes
+  useEffect(() => {
+    checkImputeStatus()
+  }, [activeProject, checkImputeStatus])
+
+  // Fetch files and check imputation status whenever switching to imputation tab
   useEffect(() => {
     if (activeTab === 'imputation') {
       fetchImputeFiles()
+      checkImputeStatus()
     }
-  }, [activeTab, fetchImputeFiles])
+  }, [activeTab, fetchImputeFiles, checkImputeStatus])
+
+  // Refetch imputation status when user returns to browser tab or window focus
+  useEffect(() => {
+    const handleFocusOrVisible = () => {
+      if (typeof document !== 'undefined' && !document.hidden) {
+        checkImputeStatus()
+      }
+    }
+    window.addEventListener('focus', handleFocusOrVisible)
+    document.addEventListener('visibilitychange', handleFocusOrVisible)
+    return () => {
+      window.removeEventListener('focus', handleFocusOrVisible)
+      document.removeEventListener('visibilitychange', handleFocusOrVisible)
+    }
+  }, [checkImputeStatus])
 
   const handleSelectImputeFile = (filename: string) => {
     setSelectedImputeFile(filename)
+    if (typeof window !== 'undefined') {
+      localStorage.setItem('stratum_impute_input_file', filename)
+    }
     if (filename) {
       const stem = filename.replace(/(_imputed)?\.jsonl$/i, '')
       const projName =
         activeProject && activeProject !== 'default' ? activeProject : 'collected_papers'
-      setImputeOutputPath(`${stem || projName}_imputed.jsonl`)
+      const newOut = `${stem || projName}_imputed.jsonl`
+      setImputeOutputPath(newOut)
+      if (typeof window !== 'undefined') {
+        localStorage.setItem('stratum_impute_output_file', newOut)
+      }
     }
   }
 
@@ -1550,6 +1731,14 @@ export function Ingest() {
       setImputeOutputPath(targetOut)
     }
 
+    if (typeof window !== 'undefined') {
+      localStorage.setItem('stratum_impute_input_file', inputFile)
+      localStorage.setItem('stratum_impute_output_file', targetOut)
+    }
+
+    prevImputeRunningRef.current = true
+    isImputeScrolledUpRef.current = false
+    setIsCancellingImpute(false)
     setImputeRunning(true)
     setImputeError(null)
     setImputeStats({})
@@ -1577,6 +1766,7 @@ export function Ingest() {
       if (!res.ok) {
         const data = await res.json()
         setImputeRunning(false)
+        prevImputeRunningRef.current = false
         triggerAlert('error', 'Imputation Failed', data.error || 'Failed to start imputation')
         return
       }
@@ -1591,11 +1781,13 @@ export function Ingest() {
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : String(err)
       setImputeRunning(false)
+      prevImputeRunningRef.current = false
       triggerAlert('error', 'Connection Error', msg)
     }
   }
 
   const handleCancelImputation = async () => {
+    setIsCancellingImpute(true)
     try {
       const res = await fetch(`/api/impute/cancel?project=${activeProject}`, { method: 'POST' })
       if (res.ok) {
@@ -1604,9 +1796,15 @@ export function Ingest() {
           'Cancellation Requested',
           'Sent cancellation signal to imputation process.',
         )
+        setTimeout(() => {
+          checkImputeStatus()
+        }, 300)
+      } else {
+        setIsCancellingImpute(false)
       }
     } catch (err) {
       console.error('Failed to cancel imputation:', err)
+      setIsCancellingImpute(false)
     }
   }
 
@@ -1624,6 +1822,9 @@ export function Ingest() {
         const res = await fetch(`/api/impute/status?project=${activeProject}`)
         if (res.ok) {
           const st: ImputeStatusResponse = await res.json()
+          if (st.input_file) {
+            setSelectedImputeFile(st.input_file)
+          }
           if (st.logs && st.logs.length > 0) {
             setImputeLogs(st.logs)
           }
@@ -1638,7 +1839,14 @@ export function Ingest() {
           }
           if (!st.running) {
             setImputeRunning(false)
-            if (st.error) {
+            setIsCancellingImpute(false)
+            if (st.logs && st.logs.some((l) => l.includes('[CANCEL]'))) {
+              addToast(
+                'info',
+                'Imputation Cancelled',
+                'Country imputation process has been stopped.',
+              )
+            } else if (st.error) {
               addToast('error', 'Imputation Failed', st.error)
             } else {
               addToast(
@@ -1648,6 +1856,7 @@ export function Ingest() {
               )
               fetchImputeFiles()
             }
+            prevImputeRunningRef.current = false
           }
         }
       } catch (err) {
@@ -1663,11 +1872,13 @@ export function Ingest() {
         imputePollIntervalRef.current = null
       }
     }
-  }, [imputeRunning, activeProject, fetchImputeFiles])
+  }, [imputeRunning, activeProject, fetchImputeFiles, addToast])
 
+  // Auto-scroll logs to bottom inside the console box only (without hijacking page scroll)
   useEffect(() => {
-    if (imputeLogsEndRef.current) {
-      imputeLogsEndRef.current.scrollIntoView({ behavior: 'smooth' })
+    const el = imputeConsoleContainerRef.current
+    if (el && !isImputeScrolledUpRef.current) {
+      el.scrollTop = el.scrollHeight
     }
   }, [imputeLogs])
 
@@ -2201,7 +2412,7 @@ export function Ingest() {
         <div className="flex items-center bg-zinc-100 dark:bg-zinc-900 p-1 rounded-lg border border-zinc-200 dark:border-zinc-800 font-mono text-xs font-bold uppercase select-none shrink-0 self-start md:self-center">
           <button
             type="button"
-            onClick={() => setActiveTab('keywords')}
+            onClick={() => handleTabChange('keywords')}
             className={`flex items-center gap-2 px-3.5 py-2 rounded-md transition-all cursor-pointer ${
               activeTab === 'keywords'
                 ? 'bg-white dark:bg-zinc-800 shadow-sm text-zinc-955 dark:text-white border border-zinc-200/50 dark:border-zinc-700/50'
@@ -2209,11 +2420,11 @@ export function Ingest() {
             }`}
           >
             <FileText className="h-3.5 w-3.5 text-zinc-500" />
-            Keywords & Anchors
+            <span>Keywords & Anchors</span>
           </button>
           <button
             type="button"
-            onClick={() => setActiveTab('topics')}
+            onClick={() => handleTabChange('topics')}
             className={`flex items-center gap-2 px-3.5 py-2 rounded-md transition-all cursor-pointer ${
               activeTab === 'topics'
                 ? 'bg-white dark:bg-zinc-800 shadow-sm text-zinc-955 dark:text-white border border-zinc-200/50 dark:border-zinc-700/50'
@@ -2221,11 +2432,11 @@ export function Ingest() {
             }`}
           >
             <Tag className="h-3.5 w-3.5 text-zinc-500" />
-            Topic ID
+            <span>Topic ID</span>
           </button>
           <button
             type="button"
-            onClick={() => setActiveTab('execution')}
+            onClick={() => handleTabChange('execution')}
             className={`flex items-center gap-2 px-3.5 py-2 rounded-md transition-all cursor-pointer ${
               activeTab === 'execution'
                 ? 'bg-white dark:bg-zinc-800 shadow-sm text-zinc-955 dark:text-white border border-zinc-200/50 dark:border-zinc-700/50'
@@ -2233,11 +2444,17 @@ export function Ingest() {
             }`}
           >
             <Activity className="h-3.5 w-3.5 text-zinc-500" />
-            Execution & Analysis
+            <span>Execution & Analysis</span>
+            {syncing && (
+              <span
+                className="h-2 w-2 rounded-full bg-amber-500 animate-pulse ml-0.5 shrink-0"
+                title="Pipeline sync currently running"
+              />
+            )}
           </button>
           <button
             type="button"
-            onClick={() => setActiveTab('imputation')}
+            onClick={() => handleTabChange('imputation')}
             className={`flex items-center gap-2 px-3.5 py-2 rounded-md transition-all cursor-pointer ${
               activeTab === 'imputation'
                 ? 'bg-white dark:bg-zinc-800 shadow-sm text-zinc-955 dark:text-white border border-zinc-200/50 dark:border-zinc-700/50'
@@ -2245,7 +2462,13 @@ export function Ingest() {
             }`}
           >
             <Globe className="h-3.5 w-3.5 text-zinc-500" />
-            Imputation
+            <span>Imputation</span>
+            {imputeRunning && (
+              <span
+                className="h-2 w-2 rounded-full bg-amber-500 animate-pulse ml-0.5 shrink-0"
+                title="Country imputation currently running in background"
+              />
+            )}
           </button>
         </div>
       </div>
@@ -3289,19 +3512,24 @@ export function Ingest() {
               {/* Volume Estimation & Anchor Verification */}
               <div className="flex flex-col gap-4 border border-zinc-200 dark:border-zinc-800 p-5 rounded bg-white dark:bg-zinc-950/10 shadow-sm">
                 <div className="flex flex-col gap-2.5">
-                  <div className="flex items-center justify-between">
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
                     <span className="text-xs font-mono font-bold uppercase text-zinc-500">
                       OpenAlex Works Search & Anchor Validation
                     </span>
-                    <label className="flex items-center gap-2 cursor-pointer select-none font-mono text-[10px] text-zinc-500 font-bold uppercase">
-                      <input
-                        type="checkbox"
-                        checked={checkAnchors}
-                        onChange={() => setCheckAnchors((prev) => !prev)}
-                        className="rounded border-zinc-300 dark:border-zinc-800 text-zinc-900 focus:ring-0 cursor-pointer"
-                      />
-                      <span>Validate Anchor Papers</span>
-                    </label>
+                    <div className="flex items-center gap-2">
+                      <label className="flex items-center gap-2 cursor-pointer select-none font-mono text-[10px] text-zinc-600 dark:text-zinc-400 font-bold uppercase">
+                        <input
+                          type="checkbox"
+                          checked={checkAnchors}
+                          onChange={() => setCheckAnchors((prev) => !prev)}
+                          className="rounded border-zinc-300 dark:border-zinc-800 text-zinc-900 focus:ring-0 cursor-pointer"
+                        />
+                        <span>Validate Anchor Recall</span>
+                      </label>
+                      <span className="text-[9px] font-mono text-zinc-400">
+                        {checkAnchors ? '(+anchor queries)' : '(Fast count — 1 call)'}
+                      </span>
+                    </div>
                   </div>
                   <p className="text-[11px] text-zinc-400 font-sans leading-relaxed">
                     Execute keyword search (<code>openalex search</code>) or topic-filtered search (
@@ -3415,10 +3643,32 @@ export function Ingest() {
                             </div>
                             {anchorsMissing.length > 0 && (
                               <div className="mt-2 flex flex-col gap-1.5">
-                                <span className="text-[10px] font-mono text-amber-600 dark:text-amber-400 uppercase tracking-wide flex items-center gap-1.5 font-semibold">
-                                  <AlertCircle className="h-3 w-3 shrink-0" /> Missing{' '}
-                                  {anchorsMissing.length} anchors from results
-                                </span>
+                                <div className="flex items-center justify-between">
+                                  <span className="text-[10px] font-mono text-amber-600 dark:text-amber-400 uppercase tracking-wide flex items-center gap-1.5 font-semibold">
+                                    <AlertCircle className="h-3 w-3 shrink-0" /> Missing{' '}
+                                    {anchorsMissing.length} anchors from results
+                                  </span>
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      navigator.clipboard.writeText(anchorsMissing.join('\n'))
+                                      setCopiedMissingAnchors(true)
+                                      setTimeout(() => setCopiedMissingAnchors(false), 2000)
+                                    }}
+                                    className="px-2 py-0.5 rounded text-[9px] font-mono font-bold uppercase bg-amber-100 hover:bg-amber-200 dark:bg-amber-950/40 dark:hover:bg-amber-900/60 text-amber-800 dark:text-amber-300 border border-amber-300 dark:border-amber-800 transition flex items-center gap-1 cursor-pointer"
+                                    title="Copy all missing DOIs to clipboard"
+                                  >
+                                    {copiedMissingAnchors ? (
+                                      <>
+                                        <Check className="h-3 w-3 text-green-500" /> Copied
+                                      </>
+                                    ) : (
+                                      <>
+                                        <Copy className="h-3 w-3" /> Copy Missing DOIs
+                                      </>
+                                    )}
+                                  </button>
+                                </div>
                                 <div className="bg-amber-50/50 dark:bg-amber-950/10 border border-amber-200/50 dark:border-amber-900/30 p-2.5 rounded text-[10px] font-mono text-zinc-500 dark:text-zinc-400 max-h-28 overflow-y-auto w-full text-left">
                                   {anchorsMissing.map((doi) => {
                                     const cleanDoi = doi
@@ -3451,6 +3701,44 @@ export function Ingest() {
                         No Search Executed Yet
                       </span>
                     )}
+                  </div>
+                </div>
+
+                {/* Pre-Flight Query & Cost Estimator Card */}
+                <div className="p-3 bg-zinc-50 dark:bg-zinc-900/40 border border-zinc-200 dark:border-zinc-800/80 rounded flex flex-col gap-2">
+                  <div className="flex items-center justify-between text-[10px] font-mono uppercase tracking-wider text-zinc-500">
+                    <span className="font-bold flex items-center gap-1.5">
+                      <Zap className="h-3.5 w-3.5 text-amber-500" /> Pre-Flight Estimator
+                    </span>
+                    <span className={preflightEstimator.isPolitePool ? "text-emerald-600 dark:text-emerald-400 font-bold" : "text-amber-600 dark:text-amber-400 font-bold"}>
+                      {preflightEstimator.isPolitePool ? "Academic Polite Pool (100k/day Free)" : "API Key Metered Pool ($1.00/day)"}
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-[10px] font-mono">
+                    <div className="p-2 bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 rounded flex flex-col">
+                      <span className="text-zinc-400 text-[9px] uppercase">URL Encoded Size</span>
+                      <span className={`font-bold ${preflightEstimator.isLengthDanger ? 'text-red-500' : preflightEstimator.isLengthWarning ? 'text-amber-500' : 'text-zinc-700 dark:text-zinc-300'}`}>
+                        {preflightEstimator.encLen.toLocaleString()} / 3,500
+                      </span>
+                    </div>
+                    <div className="p-2 bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 rounded flex flex-col">
+                      <span className="text-zinc-400 text-[9px] uppercase">Active Topics</span>
+                      <span className="font-bold text-zinc-700 dark:text-zinc-300">
+                        {preflightEstimator.activeTopicsCount} IDs
+                      </span>
+                    </div>
+                    <div className="p-2 bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 rounded flex flex-col">
+                      <span className="text-zinc-400 text-[9px] uppercase">Est. API Requests</span>
+                      <span className="font-bold text-zinc-700 dark:text-zinc-300">
+                        {preflightEstimator.totalCalls} {preflightEstimator.totalCalls === 1 ? 'call' : 'calls'}
+                      </span>
+                    </div>
+                    <div className="p-2 bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 rounded flex flex-col">
+                      <span className="text-zinc-400 text-[9px] uppercase">Anchor Recall</span>
+                      <span className={`font-bold ${checkAnchors ? 'text-amber-600 dark:text-amber-400' : 'text-zinc-400'}`}>
+                        {checkAnchors ? `Enabled (+${preflightEstimator.anchorCalls} reqs)` : 'Disabled (Fast)'}
+                      </span>
+                    </div>
                   </div>
                 </div>
 
@@ -3872,7 +4160,12 @@ export function Ingest() {
                     <input
                       type="text"
                       value={imputeOutputPath}
-                      onChange={(e) => setImputeOutputPath(e.target.value)}
+                      onChange={(e) => {
+                        setImputeOutputPath(e.target.value)
+                        if (typeof window !== 'undefined') {
+                          localStorage.setItem('stratum_impute_output_file', e.target.value)
+                        }
+                      }}
                       disabled={imputeRunning}
                       placeholder={
                         selectedImputeFile
@@ -3914,15 +4207,30 @@ export function Ingest() {
                 {/* Primary Action Button */}
                 <div className="border-t border-zinc-200 dark:border-zinc-800 pt-3 flex gap-2">
                   {imputeRunning ? (
-                    <button
-                      type="button"
-                      onClick={handleCancelImputation}
-                      className="w-full flex items-center justify-center gap-2 px-4 py-2.5 rounded font-mono text-xs font-bold uppercase border border-rose-300 dark:border-rose-900 bg-rose-50 dark:bg-rose-950/30 text-rose-700 dark:text-rose-400 hover:bg-rose-100 dark:hover:bg-rose-950/50 cursor-pointer transition shadow-sm animate-pulse"
-                      title="Stop / Cancel imputation process"
-                    >
-                      <Square className="h-3.5 w-3.5 fill-current" />
-                      <span>Stop / Cancel Imputation</span>
-                    </button>
+                    <div className="flex flex-col sm:flex-row gap-2 w-full">
+                      <button
+                        type="button"
+                        disabled
+                        className="flex-1 flex items-center justify-center gap-2 px-3 py-2.5 rounded font-mono text-xs font-bold uppercase bg-amber-50 dark:bg-amber-950/20 text-amber-700 dark:text-amber-400 border border-amber-300 dark:border-amber-900/60 cursor-not-allowed select-none shadow-sm"
+                      >
+                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                        <span>Imputation Running...</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={handleCancelImputation}
+                        disabled={isCancellingImpute}
+                        className="flex items-center justify-center gap-2 px-4 py-2.5 rounded font-mono text-xs font-bold uppercase border border-rose-300 dark:border-rose-900 bg-rose-50 dark:bg-rose-950/30 text-rose-700 dark:text-rose-400 hover:bg-rose-100 dark:hover:bg-rose-950/50 cursor-pointer transition shadow-sm"
+                        title="Stop / Cancel ongoing country imputation"
+                      >
+                        {isCancellingImpute ? (
+                          <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                        ) : (
+                          <Square className="h-3.5 w-3.5 fill-current" />
+                        )}
+                        <span>{isCancellingImpute ? 'Cancelling...' : 'Cancel Imputation'}</span>
+                      </button>
+                    </div>
                   ) : (
                     <button
                       type="button"
@@ -4049,6 +4357,23 @@ export function Ingest() {
                 </div>
 
                 <div className="flex items-center gap-2 flex-wrap">
+                  {imputeRunning && (
+                    <button
+                      type="button"
+                      onClick={handleCancelImputation}
+                      disabled={isCancellingImpute}
+                      className="flex items-center gap-1.5 px-3 py-1.5 rounded font-mono text-xs font-bold uppercase border border-rose-300 dark:border-rose-900 bg-rose-50 dark:bg-rose-950/30 text-rose-700 dark:text-rose-400 hover:bg-rose-100 dark:hover:bg-rose-950/50 cursor-pointer transition shadow-sm"
+                      title="Stop / Cancel ongoing country imputation"
+                    >
+                      {isCancellingImpute ? (
+                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                      ) : (
+                        <Square className="h-3.5 w-3.5 fill-current" />
+                      )}
+                      <span>{isCancellingImpute ? 'Cancelling...' : 'Cancel Imputation'}</span>
+                    </button>
+                  )}
+
                   {imputeOutputFile && !imputeRunning && (
                     <button
                       type="button"
@@ -4067,18 +4392,22 @@ export function Ingest() {
                         ? 'bg-amber-100 text-amber-800 dark:bg-amber-950/40 dark:text-amber-300 animate-pulse border border-amber-300/40'
                         : imputeError
                           ? 'bg-red-100 text-red-800 dark:bg-red-950/40 dark:text-red-300 border border-red-300/40'
-                          : imputeLogs.length > 0
-                            ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950/40 dark:text-emerald-300 border border-emerald-300/40'
-                            : 'bg-zinc-100 text-zinc-600 dark:bg-zinc-800 dark:text-zinc-400 border border-zinc-200 dark:border-zinc-700'
+                          : imputeLogs.some((l) => l.includes('[CANCEL]'))
+                            ? 'bg-zinc-100 text-zinc-700 dark:bg-zinc-800 dark:text-zinc-300 border border-zinc-300 dark:border-zinc-700'
+                            : imputeLogs.length > 0
+                              ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950/40 dark:text-emerald-300 border border-emerald-300/40'
+                              : 'bg-zinc-100 text-zinc-600 dark:bg-zinc-800 dark:text-zinc-400 border border-zinc-200 dark:border-zinc-700'
                     }`}
                   >
                     {imputeRunning
                       ? 'RUNNING'
                       : imputeError
                         ? 'ERROR'
-                        : imputeLogs.length > 0
-                          ? 'COMPLETED'
-                          : 'IDLE'}
+                        : imputeLogs.some((l) => l.includes('[CANCEL]'))
+                          ? 'CANCELLED'
+                          : imputeLogs.length > 0
+                            ? 'COMPLETED'
+                            : 'IDLE'}
                   </span>
                 </div>
               </div>
@@ -4124,7 +4453,17 @@ export function Ingest() {
               )}
 
               {/* Console Output Screen */}
-              <div className="h-72 rounded bg-zinc-950 p-4 font-mono text-xs overflow-y-auto text-zinc-300 border border-zinc-900 shadow-inner flex flex-col gap-1 select-text">
+              <div
+                ref={imputeConsoleContainerRef}
+                onScroll={() => {
+                  const el = imputeConsoleContainerRef.current
+                  if (el) {
+                    const distFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight
+                    isImputeScrolledUpRef.current = distFromBottom > 40
+                  }
+                }}
+                className="h-72 rounded bg-zinc-950 p-4 font-mono text-xs overflow-y-auto text-zinc-300 border border-zinc-900 shadow-inner flex flex-col gap-1 select-text"
+              >
                 {imputeLogs.length === 0 ? (
                   <div className="h-full flex flex-col items-center justify-center text-zinc-600 gap-2">
                     <Terminal className="h-6 w-6 stroke-1" />
@@ -4173,6 +4512,7 @@ export function Ingest() {
                     onClick={() => {
                       setImputeLogs([])
                       setImputeStats({})
+                      setImputeError(null)
                     }}
                     className="text-zinc-400 hover:text-zinc-600 dark:hover:text-zinc-200 cursor-pointer font-bold"
                   >

@@ -8,6 +8,7 @@ import { Ingest } from './routes/ingest'
 import { Sql } from './routes/sql'
 import { Docs } from './routes/docs'
 import { Export } from './routes/export'
+import { RelevanceCheck } from './routes/relevance'
 import { CheckDB } from './routes/check-db'
 import { Settings } from './routes/settings'
 import './index.css'
@@ -33,6 +34,12 @@ const exportRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: '/export',
   component: Export,
+})
+
+const relevanceRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: '/relevance',
+  component: RelevanceCheck,
 })
 
 const checkDBRoute = createRoute({
@@ -66,6 +73,7 @@ const routeTree = rootRoute.addChildren([
   indexRoute,
   ingestRoute,
   exportRoute,
+  relevanceRoute,
   checkDBRoute,
   sqlRoute,
   settingsRoute,

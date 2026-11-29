@@ -1,6 +1,7 @@
 package api
 
 import (
+	"runtime"
 	"archive/zip"
 	"bufio"
 	"context"
@@ -98,6 +99,8 @@ type ExportFilesResponse struct {
 	DiscoveredDatabases []DiscoveredDBItem `json:"discovered_databases,omitempty"`
 	LastStatus          *ExportStatus      `json:"last_status,omitempty"`
 	HasSQLiteBrowser    bool               `json:"has_sqlitebrowser"`
+	HasEnrichScript     bool               `json:"has_enrich_script"`
+	EnrichDictionary    string             `json:"enrich_dictionary,omitempty"`
 }
 
 type exportRunRequest struct {
@@ -123,6 +126,55 @@ func findJsonToCsvScript() string {
 	for _, p := range candidates {
 		if p != "" {
 			if fi, err := os.Stat(p); err == nil && !fi.IsDir() {
+				return p
+			}
+		}
+	}
+	return ""
+}
+
+func (s *APIServer) findEnrichScript() string {
+	candidates := []string{
+		"/run/media/krishnakumar/New Volume/IISC/Stratum_v2/stratum-core/enrich/add_journal_info_v2.py",
+		filepath.Join(s.workspaceDir, "enrich", "add_journal_info_v2.py"),
+		filepath.Join(s.workspaceDir, "enrich", "add_journal_info.py"),
+		filepath.Join(".", "enrich", "add_journal_info_v2.py"),
+		filepath.Join(".", "enrich", "add_journal_info.py"),
+		filepath.Join("..", "enrich", "add_journal_info_v2.py"),
+		filepath.Join("..", "enrich", "add_journal_info.py"),
+		"/run/media/krishnakumar/New Volume/IISC/Stratum_v2/Final_db_change/add_journal_info_v2.py",
+		"/run/media/krishnakumar/New Volume/IISC/Stratum_v2/Final_db_change/add_journal_info.py",
+	}
+	for _, p := range candidates {
+		if p != "" {
+			if fi, err := os.Stat(p); err == nil && !fi.IsDir() {
+				if abs, err := filepath.Abs(p); err == nil {
+					return abs
+				}
+				return p
+			}
+		}
+	}
+	return ""
+}
+
+func (s *APIServer) findEnrichCSV() string {
+	candidates := []string{
+		"/run/media/krishnakumar/New Volume/IISC/Stratum_v2/stratum-core/enrich/Quality_journals_v11.csv",
+		filepath.Join(s.workspaceDir, "enrich", "Quality_journals_v11.csv"),
+		filepath.Join(s.workspaceDir, "enrich", "Quality_journals.csv"),
+		filepath.Join(".", "enrich", "Quality_journals_v11.csv"),
+		filepath.Join(".", "enrich", "Quality_journals.csv"),
+		filepath.Join("..", "enrich", "Quality_journals_v11.csv"),
+		filepath.Join("..", "enrich", "Quality_journals.csv"),
+		"/run/media/krishnakumar/New Volume/IISC/Stratum_v2/Final_db_change/Quality_journals_v11.csv",
+	}
+	for _, p := range candidates {
+		if p != "" {
+			if fi, err := os.Stat(p); err == nil && !fi.IsDir() {
+				if abs, err := filepath.Abs(p); err == nil {
+					return abs
+				}
 				return p
 			}
 		}
@@ -606,6 +658,10 @@ func (s *APIServer) handleExportFiles(w http.ResponseWriter, r *http.Request) {
 	})
 
 	resp.LastStatus = s.getExportStatus(project)
+	resp.HasEnrichScript = s.findEnrichScript() != ""
+	if enrichCSV := s.findEnrichCSV(); enrichCSV != "" {
+		resp.EnrichDictionary = filepath.Base(enrichCSV)
+	}
 
 	json.NewEncoder(w).Encode(resp)
 }
@@ -701,7 +757,11 @@ func (s *APIServer) handleExportRun(w http.ResponseWriter, r *http.Request) {
 
 	sqliteName := strings.TrimSpace(reqBody.SQLiteName)
 	if sqliteName == "" {
-		sqliteName = project + ".db"
+		if project != "" && project != "default" {
+			sqliteName = project + "_enriched.db"
+		} else {
+			sqliteName = "papers_enriched.db"
+		}
 	}
 	sqliteName = filepath.Base(sqliteName)
 	if !strings.HasSuffix(sqliteName, ".db") && !strings.HasSuffix(sqliteName, ".sqlite") {
@@ -711,7 +771,11 @@ func (s *APIServer) handleExportRun(w http.ResponseWriter, r *http.Request) {
 
 	duckdbName := strings.TrimSpace(reqBody.DuckDBName)
 	if duckdbName == "" {
-		duckdbName = project + ".duckdb"
+		if project != "" && project != "default" {
+			duckdbName = project + "_enriched.duckdb"
+		} else {
+			duckdbName = "papers_enriched.duckdb"
+		}
 	}
 	duckdbName = filepath.Base(duckdbName)
 	if !strings.HasSuffix(duckdbName, ".duckdb") && !strings.HasSuffix(duckdbName, ".db") {
@@ -721,7 +785,11 @@ func (s *APIServer) handleExportRun(w http.ResponseWriter, r *http.Request) {
 
 	sqlName := strings.TrimSpace(reqBody.SQLName)
 	if sqlName == "" {
-		sqlName = project + "_dump.sql"
+		if project != "" && project != "default" {
+			sqlName = project + "_enriched.sql"
+		} else {
+			sqlName = "papers_enriched.sql"
+		}
 	}
 	sqlName = filepath.Base(sqlName)
 	if !strings.HasSuffix(sqlName, ".sql") {
@@ -1002,30 +1070,126 @@ func (s *APIServer) handleExportRun(w http.ResponseWriter, r *http.Request) {
 				status.Error = err.Error()
 				s.mu.Unlock()
 			}
-		} else {
-			s.mu.Lock()
-			status.Progress = 100
-			if mode == "pipeline" || mode == "jsonl-to-csv" {
-				status.OutputFiles = append(status.OutputFiles,
-					filepath.Join(csvFolderName, "papers.csv"),
-					filepath.Join(csvFolderName, "authors.csv"),
-					filepath.Join(csvFolderName, "institutions.csv"),
-					filepath.Join(csvFolderName, "countries.csv"),
-					filepath.Join(csvFolderName, "contributions.csv"),
-				)
-			}
-			createDB := reqBody.CreateDuckDB || (!reqBody.CreateDuckDB && !reqBody.CreateSQL)
-			if (mode == "pipeline" && createDB) || mode == "csv-to-duckdb" {
-				status.OutputFiles = append(status.OutputFiles, duckdbName)
-			}
-			if (mode == "pipeline" && reqBody.CreateSQL) || mode == "csv-to-sql" {
-				status.OutputFiles = append(status.OutputFiles, sqlName)
-			}
-			s.exportProjectMetadataFiles(project)
-			status.CompletedAt = time.Now().Format("2006-01-02 15:04:05")
-			s.mu.Unlock()
-			s.addExportLog(project, fmt.Sprintf("[%s] [SUCCESS] Export completed successfully! Synced keywords.txt and topics.txt to data directory.", time.Now().Format("15:04:05")))
+			return
 		}
+
+		// Mode: "pipeline" -> Run Journal Quality Enrichment (CSV, DuckDB, SQLite, SQL)
+		if mode == "pipeline" {
+			enrichScript := s.findEnrichScript()
+			enrichCSV := s.findEnrichCSV()
+
+			if enrichScript != "" && enrichCSV != "" {
+				s.mu.Lock()
+				status.Progress = 92
+				s.mu.Unlock()
+				s.addExportLog(project, "============================================================")
+				s.addExportLog(project, "[ENRICH] Launching Journal Quality Enrichment...")
+				s.addExportLog(project, fmt.Sprintf("[ENRICH] Script:     %s", enrichScript))
+				s.addExportLog(project, fmt.Sprintf("[ENRICH] Dictionary: %s", enrichCSV))
+
+				enrichArgs := []string{
+					"-u",
+					enrichScript,
+					"--csv", enrichCSV,
+					"--inplace",
+				}
+
+				papersCSV := filepath.Join(csvDir, "papers.csv")
+				if fi, err := os.Stat(papersCSV); err == nil && !fi.IsDir() {
+					enrichArgs = append(enrichArgs, "--csv-file", papersCSV)
+					s.addExportLog(project, fmt.Sprintf("[ENRICH] Target CSV:    %s", papersCSV))
+				}
+
+				if fi, err := os.Stat(duckdbPath); err == nil && !fi.IsDir() {
+					enrichArgs = append(enrichArgs, "--db", duckdbPath)
+					s.addExportLog(project, fmt.Sprintf("[ENRICH] Target DuckDB: %s", duckdbPath))
+				}
+
+				if fi, err := os.Stat(sqlitePath); err == nil && !fi.IsDir() {
+					enrichArgs = append(enrichArgs, "--sqlite", sqlitePath)
+					s.addExportLog(project, fmt.Sprintf("[ENRICH] Target SQLite: %s", sqlitePath))
+				}
+
+				if fi, err := os.Stat(sqlPath); err == nil && !fi.IsDir() {
+					enrichArgs = append(enrichArgs, "--sql", sqlPath)
+					s.addExportLog(project, fmt.Sprintf("[ENRICH] Target SQL:    %s", sqlPath))
+				}
+
+				enrichCmd := exec.CommandContext(ctx, pythonBin, enrichArgs...)
+				enrichCmd.Dir = filepath.Dir(enrichScript)
+				enrichCmd.Env = append(os.Environ(), "PYTHONUNBUFFERED=1", "TERM=dumb", "NO_COLOR=1")
+
+				enrichStdout, err := enrichCmd.StdoutPipe()
+				if err == nil {
+					enrichStderr, err2 := enrichCmd.StderrPipe()
+					if err2 == nil {
+						if err := enrichCmd.Start(); err == nil {
+							enrichScanner := bufio.NewScanner(io.MultiReader(enrichStdout, enrichStderr))
+							for enrichScanner.Scan() {
+								line := enrichScanner.Text()
+								s.addExportLog(project, "[ENRICH] "+line)
+							}
+							if err := enrichCmd.Wait(); err != nil {
+								if ctx.Err() == context.Canceled {
+									s.addExportLog(project, "[CANCEL] Journal enrichment cancelled by user.")
+									return
+								}
+								s.addExportLog(project, fmt.Sprintf("[ERROR] Journal enrichment failed: %v", err))
+								s.mu.Lock()
+								status.Error = "Journal enrichment failed: " + err.Error()
+								s.mu.Unlock()
+								return
+							} else {
+								s.addExportLog(project, "[SUCCESS] Journal Quality Enrichment completed successfully!")
+							}
+						} else {
+							s.addExportLog(project, fmt.Sprintf("[ERROR] Could not start journal enrichment: %v", err))
+							s.mu.Lock()
+							status.Error = "Could not start journal enrichment: " + err.Error()
+							s.mu.Unlock()
+							return
+						}
+					}
+				}
+			} else {
+				s.addExportLog(project, "[INFO] Journal enrichment skipped (enrich script or Quality_journals CSV not found).")
+			}
+		}
+
+		s.mu.Lock()
+		status.Progress = 100
+		if mode == "pipeline" || mode == "jsonl-to-csv" {
+			status.OutputFiles = append(status.OutputFiles,
+				filepath.Join(csvFolderName, "papers.csv"),
+				filepath.Join(csvFolderName, "papers_enriched.csv"),
+				filepath.Join(csvFolderName, "authors.csv"),
+				filepath.Join(csvFolderName, "institutions.csv"),
+				filepath.Join(csvFolderName, "countries.csv"),
+				filepath.Join(csvFolderName, "contributions.csv"),
+			)
+		}
+		if (mode == "pipeline" && createDuckDBInit) || mode == "csv-to-duckdb" {
+			status.OutputFiles = append(status.OutputFiles, duckdbName)
+			if !strings.HasSuffix(strings.TrimSuffix(duckdbName, filepath.Ext(duckdbName)), "_enriched") {
+				status.OutputFiles = append(status.OutputFiles, strings.TrimSuffix(duckdbName, filepath.Ext(duckdbName))+"_enriched"+filepath.Ext(duckdbName))
+			}
+		}
+		if (mode == "pipeline" && createSQLiteInit) || mode == "csv-to-sqlite" {
+			status.OutputFiles = append(status.OutputFiles, sqliteName)
+			if !strings.HasSuffix(strings.TrimSuffix(sqliteName, filepath.Ext(sqliteName)), "_enriched") {
+				status.OutputFiles = append(status.OutputFiles, strings.TrimSuffix(sqliteName, filepath.Ext(sqliteName))+"_enriched"+filepath.Ext(sqliteName))
+			}
+		}
+		if (mode == "pipeline" && reqBody.CreateSQL) || mode == "csv-to-sql" {
+			status.OutputFiles = append(status.OutputFiles, sqlName)
+			if !strings.HasSuffix(strings.TrimSuffix(sqlName, filepath.Ext(sqlName)), "_enriched") {
+				status.OutputFiles = append(status.OutputFiles, strings.TrimSuffix(sqlName, filepath.Ext(sqlName))+"_enriched"+filepath.Ext(sqlName))
+			}
+		}
+		s.exportProjectMetadataFiles(project)
+		status.CompletedAt = time.Now().Format("2006-01-02 15:04:05")
+		s.mu.Unlock()
+		s.addExportLog(project, fmt.Sprintf("[%s] [SUCCESS] Export completed successfully! Synced keywords.txt and topics.txt to data directory.", time.Now().Format("15:04:05")))
 	}()
 
 	json.NewEncoder(w).Encode(map[string]interface{}{
@@ -1365,11 +1529,25 @@ func (s *APIServer) handleExportLaunchViewer(w http.ResponseWriter, r *http.Requ
 		}
 	}
 
-	viewerBin, err := exec.LookPath("sqlitebrowser")
-	if err != nil {
-		viewerBin, err = exec.LookPath("xdg-open")
+	// Prefer a dedicated viewer, then the OS default file opener.
+	var viewerBin string
+	var viewerArgs []string
+	if p, lookErr := exec.LookPath("sqlitebrowser"); lookErr == nil {
+		viewerBin, viewerArgs = p, []string{target}
+	} else {
+		switch runtime.GOOS {
+		case "darwin":
+			viewerBin, viewerArgs = "open", []string{target}
+		case "windows":
+			// `start` is a cmd built-in; the empty "" is the window title argument.
+			viewerBin, viewerArgs = "cmd", []string{"/c", "start", "", target}
+		default:
+			if p, lookErr := exec.LookPath("xdg-open"); lookErr == nil {
+				viewerBin, viewerArgs = p, []string{target}
+			}
+		}
 	}
-	if err != nil {
+	if viewerBin == "" {
 		w.WriteHeader(http.StatusNotFound)
 		json.NewEncoder(w).Encode(map[string]string{
 			"error": "No SQL viewer found installed on host (neither sqlitebrowser nor xdg-open available)",
@@ -1377,7 +1555,7 @@ func (s *APIServer) handleExportLaunchViewer(w http.ResponseWriter, r *http.Requ
 		return
 	}
 
-	cmd := exec.Command(viewerBin, target)
+	cmd := exec.Command(viewerBin, viewerArgs...)
 	cmd.Env = os.Environ()
 	if err := cmd.Start(); err != nil {
 		w.WriteHeader(http.StatusInternalServerError)

@@ -136,6 +136,8 @@ export function Index() {
   }
 
   const consoleBottomRef = useRef<HTMLDivElement | null>(null)
+  const indexConsoleContainerRef = useRef<HTMLDivElement | null>(null)
+  const isIndexScrolledUpRef = useRef(false)
 
   // Fetch project data (Stats, Config, Export Files)
   const loadProjectData = useCallback(async () => {
@@ -231,10 +233,11 @@ export function Index() {
     }
   }, [syncing, activeProject, loadProjectData])
 
-  // Auto-scroll terminal logs
+  // Auto-scroll terminal logs (without hijacking page scroll)
   useEffect(() => {
-    if (isLogsExpanded && consoleBottomRef.current) {
-      consoleBottomRef.current.scrollIntoView({ behavior: 'smooth' })
+    const el = indexConsoleContainerRef.current
+    if (isLogsExpanded && el && !isIndexScrolledUpRef.current) {
+      el.scrollTop = el.scrollHeight
     }
   }, [logs, isLogsExpanded])
 
@@ -734,7 +737,17 @@ export function Index() {
               </div>
             </div>
 
-            <div className="p-4 h-56 overflow-y-auto flex flex-col gap-1">
+            <div
+              ref={indexConsoleContainerRef}
+              onScroll={() => {
+                const el = indexConsoleContainerRef.current
+                if (el) {
+                  const distFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight
+                  isIndexScrolledUpRef.current = distFromBottom > 40
+                }
+              }}
+              className="p-4 h-56 overflow-y-auto flex flex-col gap-1"
+            >
               {logs.length === 0 ? (
                 <div className="h-full flex flex-col items-center justify-center text-zinc-600 select-none py-8">
                   <span>Diagnostics console idle. Click "Run OpenAlex Sync" to start ingestion.</span>

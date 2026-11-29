@@ -3,8 +3,11 @@ package api
 import (
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
+	"runtime"
+	"strings"
 )
 
 var ansiStripRegex = regexp.MustCompile(`\x1b\[[0-9;]*[a-zA-Z]`)
@@ -29,15 +32,40 @@ func sanitizeProjectName(name string) string {
 	return reg.ReplaceAllString(name, "")
 }
 
-func findPythonInterpreter() string {
-	candidates := []string{
-		"/run/media/krishnakumar/New Volume/IISC/openAlex_data_collection/.venv/bin/python",
-		"/home/krishnakumar/stratum-venv/bin/python",
-		filepath.Join("..", "openAlex_data_collection", ".venv", "bin", "python"),
-		"python3",
-		"python",
+// venvBinDir is the directory holding executables inside a Python virtualenv:
+// "bin" on Linux/macOS, "Scripts" on Windows.
+func venvBinDir() string {
+	if runtime.GOOS == "windows" {
+		return "Scripts"
 	}
-	for _, p := range candidates {
+	return "bin"
+}
+
+// exeName appends ".exe" on Windows.
+func exeName(name string) string {
+	if runtime.GOOS == "windows" {
+		return name + ".exe"
+	}
+	return name
+}
+
+// findPythonInterpreter locates a Python interpreter, in order:
+// $STRATUM_PYTHON, known virtualenvs, then python3 / python / py on PATH.
+func findPythonInterpreter() string {
+	if env := strings.TrimSpace(os.Getenv("STRATUM_PYTHON")); env != "" {
+		if fi, err := os.Stat(env); err == nil && !fi.IsDir() {
+			return env
+		}
+	}
+	venvs := []string{
+		"/run/media/krishnakumar/New Volume/IISC/openAlex_data_collection/.venv",
+		filepath.Join("..", "openAlex_data_collection", ".venv"),
+	}
+	if home, err := os.UserHomeDir(); err == nil {
+		venvs = append(venvs, filepath.Join(home, "stratum-venv"))
+	}
+	for _, v := range venvs {
+		p := filepath.Join(v, venvBinDir(), exeName("python"))
 		if fi, err := os.Stat(p); err == nil && !fi.IsDir() {
 			if abs, err := filepath.Abs(p); err == nil {
 				return abs
@@ -45,7 +73,17 @@ func findPythonInterpreter() string {
 			return p
 		}
 	}
-	return "python3"
+	// On Windows "python3" is usually the Microsoft Store stub, so prefer "python" / "py" there.
+	names := []string{"python3", "python"}
+	if runtime.GOOS == "windows" {
+		names = []string{"python", "py", "python3"}
+	}
+	for _, n := range names {
+		if p, err := exec.LookPath(n); err == nil {
+			return p
+		}
+	}
+	return names[0]
 }
 
 func findOpenAlexDir() string {
@@ -64,21 +102,23 @@ func findOpenAlexDir() string {
 
 func findOpenAlexBinary() string {
 	pythonBin := findPythonInterpreter()
-	if pythonBin != "" {
-		openalexCandidate := filepath.Join(filepath.Dir(pythonBin), "openalex")
-		if _, err := os.Stat(openalexCandidate); err == nil {
-			return openalexCandidate
+	if filepath.IsAbs(pythonBin) {
+		candidate := filepath.Join(filepath.Dir(pythonBin), exeName("openalex"))
+		if _, err := os.Stat(candidate); err == nil {
+			return candidate
 		}
 	}
 	candidates := []string{
-		"/run/media/krishnakumar/New Volume/IISC/openAlex_data_collection/.venv/bin/openalex",
-		filepath.Join("..", "openAlex_data_collection", ".venv", "bin", "openalex"),
-		"openalex",
+		filepath.Join("/run/media/krishnakumar/New Volume/IISC/openAlex_data_collection/.venv", venvBinDir(), exeName("openalex")),
+		filepath.Join("..", "openAlex_data_collection", ".venv", venvBinDir(), exeName("openalex")),
 	}
 	for _, p := range candidates {
 		if _, err := os.Stat(p); err == nil {
 			return p
 		}
+	}
+	if p, err := exec.LookPath("openalex"); err == nil {
+		return p
 	}
 	return ""
 }

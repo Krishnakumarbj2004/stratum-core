@@ -9,7 +9,6 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"syscall"
 	"time"
 
 	"stratum/config"
@@ -405,11 +404,7 @@ func (s *APIServer) handleDownloadInfo(w http.ResponseWriter, r *http.Request) {
 
 	estimatedMB := (float64(totalCount) * 8700.0) / (1024.0 * 1024.0)
 
-	var freeGB float64
-	var stat syscall.Statfs_t
-	if err := syscall.Statfs(jsonlDir, &stat); err == nil {
-		freeGB = float64(stat.Bavail*uint64(stat.Bsize)) / (1024 * 1024 * 1024)
-	}
+	freeGB := freeDiskGB(jsonlDir)
 
 	targetPath := filepath.Join(jsonlDir, defaultFile)
 	var existingPapers int
@@ -573,11 +568,7 @@ func (s *APIServer) handleDownloadPapers(w http.ResponseWriter, r *http.Request)
 			topicDesc = "None (keywords only --no-topics)"
 		}
 
-		var freeGB float64
-		var stat syscall.Statfs_t
-		if err := syscall.Statfs(jsonlDir, &stat); err == nil {
-			freeGB = float64(stat.Bavail*uint64(stat.Bsize)) / (1024 * 1024 * 1024)
-		}
+		freeGB := freeDiskGB(jsonlDir)
 
 		s.addLog(project, fmt.Sprintf("[INFO] [Pre-flight] Total matching papers: %d (~%.1f MB estimated)", totalCount, estimatedMB))
 		s.addLog(project, fmt.Sprintf("[INFO] [Pre-flight] Topics filter: %s", topicDesc))

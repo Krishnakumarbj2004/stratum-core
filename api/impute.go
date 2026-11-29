@@ -25,6 +25,7 @@ type ImputeStatus struct {
 	Running    bool              `json:"running"`
 	Progress   int               `json:"progress"`
 	Logs       []string          `json:"logs"`
+	InputFile  string            `json:"input_file,omitempty"`
 	OutputFile string            `json:"output_file,omitempty"`
 	Stats      map[string]string `json:"stats,omitempty"`
 	Error      string            `json:"error,omitempty"`
@@ -419,6 +420,7 @@ func (s *APIServer) handleImputeRun(w http.ResponseWriter, r *http.Request) {
 	status.Progress = 0
 	status.Logs = []string{}
 	status.Stats = make(map[string]string)
+	status.InputFile = filepath.Base(inPath)
 	status.OutputFile = filepath.Base(outPath)
 	status.Error = ""
 
