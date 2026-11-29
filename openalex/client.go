@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"os"
 	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -288,21 +289,70 @@ func (c *OpenAlexClient) doRequest(ctx context.Context, req *http.Request) ([]by
 		}
 		json.Unmarshal(body, &apiErr)
 
-		isBudget := strings.Contains(apiErr.Message, "Insufficient budget") || strings.Contains(apiErr.Error, "Insufficient budget")
-		isForbidden := resp.StatusCode == 403
+		errText := apiErr.Message + " " + apiErr.Error
+		isBudget := strings.Contains(strings.ToLower(errText), "insufficient budget")
 
 		if isBudget && idx != -1 {
 			c.markKey(idx, "exhausted")
-			continue
-		}
-		if isForbidden && idx != -1 {
-			c.markKey(idx, "rejected")
+			lastErr = fmt.Errorf("OpenAlex daily budget exhausted: %s (resets at midnight UTC)", apiErr.Message)
 			continue
 		}
 
+		if resp.StatusCode == 403 {
+			// Distinguish invalid/revoked API key from WAF / URL length block
+			lowerBody := strings.ToLower(string(body))
+			isKeyRejected := idx != -1 && (strings.Contains(lowerBody, "api_key") ||
+				strings.Contains(lowerBody, "invalid api key") ||
+				strings.Contains(lowerBody, "unauthorized") ||
+				strings.Contains(lowerBody, "forbidden"))
+
+			if isKeyRejected {
+				c.markKey(idx, "rejected")
+				lastErr = fmt.Errorf("API key rejected or unauthorized: %s", apiErr.Message)
+				continue
+			}
+
+			// If it's not a clear API key rejection, it's likely Cloudflare WAF, URL too long, or query syntax rejection
+			return nil, fmt.Errorf("HTTP 403 Forbidden (URL may be too long, query too complex, or blocked by WAF): %s", string(body))
+		}
+
 		if resp.StatusCode == 429 {
-			backoff := time.Duration(c.retryDelay) * time.Duration(1<<attempt) * time.Second
-			time.Sleep(backoff)
+			if isBudget && idx != -1 {
+				c.markKey(idx, "exhausted")
+				lastErr = fmt.Errorf("OpenAlex daily budget exhausted: %s (resets at midnight UTC)", apiErr.Message)
+				continue
+			}
+
+			// Respect Retry-After header if present
+			retrySec := 0
+			if ra := resp.Header.Get("Retry-After"); ra != "" {
+				if sec, err := strconv.Atoi(ra); err == nil && sec > 0 {
+					retrySec = sec
+				}
+			}
+
+			if retrySec > 15 {
+				// Retry-after is huge (e.g., 50,000s = midnight reset for budget)
+				if idx != -1 {
+					c.markKey(idx, "exhausted")
+					lastErr = fmt.Errorf("OpenAlex daily budget exhausted (retry after %d seconds): %s", retrySec, apiErr.Message)
+					continue
+				}
+				return nil, fmt.Errorf("rate limit reset in %d seconds: %s", retrySec, apiErr.Message)
+			}
+
+			var backoff time.Duration
+			if retrySec > 0 {
+				backoff = time.Duration(retrySec) * time.Second
+			} else {
+				backoff = time.Duration(c.retryDelay) * time.Duration(1<<attempt) * time.Second
+			}
+
+			select {
+			case <-time.After(backoff):
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			}
 			continue
 		}
 
@@ -318,6 +368,9 @@ func (c *OpenAlexClient) doRequest(ctx context.Context, req *http.Request) ([]by
 	}
 
 	if len(c.apiKeys) > 0 && !c.hasActiveKey() {
+		if lastErr != nil {
+			return nil, fmt.Errorf("all API keys exhausted or rejected: %w", lastErr)
+		}
 		return nil, fmt.Errorf("all API keys exhausted or rejected")
 	}
 	if lastErr != nil {

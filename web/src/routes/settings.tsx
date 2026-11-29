@@ -469,20 +469,44 @@ export function Settings() {
               </div>
 
               <div className="flex flex-col gap-4">
+                {/* Polite Pool vs API Key Pool Mode Banner */}
+                {apiKeysStr.trim() === '' ? (
+                  <div className="p-3 bg-emerald-50 dark:bg-emerald-950/20 border border-emerald-200 dark:border-emerald-800 rounded flex items-center justify-between gap-3 text-xs font-mono">
+                    <div className="flex items-center gap-2 text-emerald-700 dark:text-emerald-300">
+                      <CheckCircle className="h-4 w-4 shrink-0" />
+                      <span><strong>Academic Polite Pool Active:</strong> 100,000 free requests/day using contact email below. No API keys required.</span>
+                    </div>
+                  </div>
+                ) : (
+                  <div className="p-3 bg-amber-50 dark:bg-amber-950/20 border border-amber-200 dark:border-amber-800 rounded flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 text-xs font-mono">
+                    <div className="flex flex-col gap-0.5 text-amber-800 dark:text-amber-300">
+                      <span><strong>API Key Quota Mode Active:</strong> Free tier keys share a $1.00 daily allowance.</span>
+                      <span className="text-[10px] text-zinc-500 dark:text-zinc-400 font-sans">If keys exhaust in 1 run or hit budget errors, clear them to switch to the free Polite Pool.</span>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setApiKeysStr('')}
+                      className="px-2.5 py-1.5 bg-amber-600 hover:bg-amber-700 text-white rounded text-[10px] font-bold uppercase transition shrink-0 cursor-pointer self-start sm:self-auto"
+                      title="Clear API keys and route requests through the Academic Polite Pool"
+                    >
+                      Use Polite Pool (No Keys)
+                    </button>
+                  </div>
+                )}
+
                 <div className="flex flex-col gap-1.5">
                   <label className="text-[11px] font-mono uppercase text-zinc-400 font-bold">
-                    OpenAlex API Keys (Comma-separated for rotation)
+                    OpenAlex API Keys (Optional — Leave blank for Polite Pool)
                   </label>
                   <input
                     type="text"
                     value={apiKeysStr}
                     onChange={(e) => setApiKeysStr(e.target.value)}
-                    placeholder="Key1, Key2, Key3..."
+                    placeholder="Leave empty for Academic Polite Pool, or Key1, Key2..."
                     className="bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 p-2.5 rounded font-mono text-xs focus:outline-none"
                   />
                   <span className="text-[9px] text-zinc-400 font-sans leading-normal">
-                    If multiple keys are set, Stratum rotates queries across them and automatically
-                    sets aside keys that encounter quota exceptions.
+                    Leave blank to automatically use the Academic Polite Pool (100,000 free calls/day). If you have paid/metered OpenAlex keys, enter them here separated by commas.
                   </span>
                 </div>
 

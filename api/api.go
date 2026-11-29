@@ -157,6 +157,14 @@ func (s *APIServer) RegisterRoutes() error {
 	// 10. Model Context Protocol (MCP) (api/mcp.go)
 	mux.Handle("/api/mcp", s.mcpHandler)
 
+	// 11. Relevance Check & Kaggle Integration (api/relevance.go)
+	mux.HandleFunc("/api/relevance/status", s.handleRelevanceStatus)
+	mux.HandleFunc("/api/relevance/download", s.handleRelevanceDownload)
+	mux.HandleFunc("/api/relevance/upload", s.handleRelevanceUpload)
+	mux.HandleFunc("/api/relevance/load-path", s.handleRelevanceLoadPath)
+	mux.HandleFunc("/api/relevance/import-results", s.handleRelevanceImportResults)
+	mux.HandleFunc("/api/relevance/push-kaggle", s.handleRelevancePushKaggle)
+
 	// Get sub-filesystem for frontend assets
 	subFS, err := fs.Sub(frontendFS, "dist")
 	if err != nil {

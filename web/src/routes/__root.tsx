@@ -13,6 +13,7 @@ import {
   Download,
   CheckCircle2,
   Sliders,
+  Sparkles,
 } from 'lucide-react'
 import { ProjectContext } from '../context/ProjectContext'
 
@@ -291,6 +292,22 @@ export function Root() {
             >
               <Download className="h-4 w-4" />
               <span>Download & Export</span>
+            </Link>
+
+            <Link
+              to="/relevance"
+              activeProps={{
+                className:
+                  'bg-zinc-200 dark:bg-zinc-800 text-zinc-900 dark:text-zinc-100 font-semibold',
+              }}
+              inactiveProps={{
+                className:
+                  'text-zinc-600 dark:text-zinc-400 hover:bg-zinc-100 dark:hover:bg-zinc-900/60',
+              }}
+              className="flex items-center gap-3 px-3 py-2.5 rounded text-xs font-mono uppercase tracking-wider transition-all"
+            >
+              <Sparkles className="h-4 w-4 text-purple-600 dark:text-purple-400" />
+              <span>Relevance Check</span>
             </Link>
 
             <Link

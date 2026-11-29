@@ -1307,33 +1307,50 @@ func (s *APIServer) handleOpenAlexCount(w http.ResponseWriter, r *http.Request) 
 		}
 	}
 
+	// Chunk topics to ensure URLs stay strictly within Cloudflare and OpenAlex limits
+	var topicBatches [][]string
+	if len(validTopics) > 0 {
+		topicBatchSize := 35
+		for i := 0; i < len(validTopics); i += topicBatchSize {
+			end := i + topicBatchSize
+			if end > len(validTopics) {
+				end = len(validTopics)
+			}
+			topicBatches = append(topicBatches, validTopics[i:end])
+		}
+	} else {
+		topicBatches = append(topicBatches, nil)
+	}
+
 	chunks := openalex.SplitQuery(req.Query, 3500)
 	var count int
 	var displayFilter string
 
-	for idx, chunk := range chunks {
-		parts := []string{"title_and_abstract.search:" + chunk}
-		if len(validTopics) > 0 {
-			parts = append(parts, "primary_topic.id:"+strings.Join(validTopics, "|"))
-		}
-		parts = append(parts, "from_publication_date:"+req.DateFrom)
-		parts = append(parts, "to_publication_date:"+req.DateTo)
-		cleanDocTypes := openalex.CleanDocTypes(req.DocTypes)
-		if len(cleanDocTypes) > 0 {
-			parts = append(parts, "type:"+strings.Join(cleanDocTypes, "|"))
-		}
-		chunkFilter := strings.Join(parts, ",")
-		if idx == 0 {
-			displayFilter = chunkFilter
-		}
+	for _, chunk := range chunks {
+		for _, tb := range topicBatches {
+			parts := []string{"title_and_abstract.search:" + chunk}
+			if len(tb) > 0 {
+				parts = append(parts, "primary_topic.id:" + strings.Join(tb, "|"))
+			}
+			parts = append(parts, "from_publication_date:" + req.DateFrom)
+			parts = append(parts, "to_publication_date:" + req.DateTo)
+			cleanDocTypes := openalex.CleanDocTypes(req.DocTypes)
+			if len(cleanDocTypes) > 0 {
+				parts = append(parts, "type:" + strings.Join(cleanDocTypes, "|"))
+			}
+			chunkFilter := strings.Join(parts, ",")
+			if displayFilter == "" {
+				displayFilter = chunkFilter
+			}
 
-		c, err := client.GetTotalCount(r.Context(), chunkFilter)
-		if err != nil {
-			w.WriteHeader(http.StatusBadRequest)
-			json.NewEncoder(w).Encode(map[string]string{"error": "OpenAlex request failed: " + err.Error()})
-			return
+			c, err := client.GetTotalCount(r.Context(), chunkFilter)
+			if err != nil {
+				w.WriteHeader(http.StatusBadRequest)
+				json.NewEncoder(w).Encode(map[string]string{"error": "OpenAlex request failed: " + err.Error()})
+				return
+			}
+			count += c
 		}
-		count += c
 	}
 
 	// Load anchors from config
@@ -1355,9 +1372,9 @@ func (s *APIServer) handleOpenAlexCount(w http.ResponseWriter, r *http.Request) 
 			}
 		}
 
-		// Run anchor check coverage
+		// Run anchor check coverage with optimized batching (40 DOIs per request)
 		if len(anchors) > 0 {
-			batchSize := 10
+			batchSize := 40
 			matchedSet := make(map[string]bool)
 
 			for i := 0; i < len(anchors); i += batchSize {
@@ -1379,26 +1396,28 @@ func (s *APIServer) handleOpenAlexCount(w http.ResponseWriter, r *http.Request) 
 					}
 
 					batchFilter := strings.Join(pendingBatch, "|")
-					parts := []string{"title_and_abstract.search:" + chunk}
-					if len(validTopics) > 0 {
-						parts = append(parts, "primary_topic.id:"+strings.Join(validTopics, "|"))
-					}
-					parts = append(parts, "from_publication_date:"+req.DateFrom)
-					parts = append(parts, "to_publication_date:"+req.DateTo)
-					cleanDocTypes := openalex.CleanDocTypes(req.DocTypes)
-					if len(cleanDocTypes) > 0 {
-						parts = append(parts, "type:"+strings.Join(cleanDocTypes, "|"))
-					}
-					parts = append(parts, "doi:"+batchFilter)
-					combinedFilter := strings.Join(parts, ",")
+					for _, tb := range topicBatches {
+						parts := []string{"title_and_abstract.search:" + chunk}
+						if len(tb) > 0 {
+							parts = append(parts, "primary_topic.id:" + strings.Join(tb, "|"))
+						}
+						parts = append(parts, "from_publication_date:" + req.DateFrom)
+						parts = append(parts, "to_publication_date:" + req.DateTo)
+						cleanDocTypes := openalex.CleanDocTypes(req.DocTypes)
+						if len(cleanDocTypes) > 0 {
+							parts = append(parts, "type:" + strings.Join(cleanDocTypes, "|"))
+						}
+						parts = append(parts, "doi:" + batchFilter)
+						combinedFilter := strings.Join(parts, ",")
 
-					// Query OpenAlex works for matching DOIs in this batch
-					resp, err := client.FetchPage(r.Context(), combinedFilter, "*")
-					if err == nil && resp != nil {
-						for _, w := range resp.Results {
-							norm := normalizeDOI(w.DOI)
-							if norm != "" {
-								matchedSet[norm] = true
+						// Query OpenAlex works for matching DOIs in this batch
+						resp, err := client.FetchPage(r.Context(), combinedFilter, "*")
+						if err == nil && resp != nil {
+							for _, w := range resp.Results {
+								norm := normalizeDOI(w.DOI)
+								if norm != "" {
+									matchedSet[norm] = true
+								}
 							}
 						}
 					}

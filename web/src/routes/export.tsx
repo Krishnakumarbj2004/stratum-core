@@ -1,4 +1,5 @@
 import { useState, useEffect, useRef, useCallback } from 'react'
+import { Link } from '@tanstack/react-router'
 import {
   Download,
   FileText,
@@ -20,6 +21,7 @@ import {
   Info,
   ChevronDown,
   ChevronUp,
+  Sparkles,
 } from 'lucide-react'
 import { useProject } from '../context/ProjectContext'
 
@@ -83,6 +85,8 @@ interface ExportFilesResponse {
   sql_files: SQLFileItem[]
   last_status?: ExportStatus
   has_sqlitebrowser?: boolean
+  has_enrich_script?: boolean
+  enrich_dictionary?: string
 }
 
 interface ExportStatus {
@@ -130,13 +134,13 @@ export function Export() {
   const [selectedJSONL, setSelectedJSONL] = useState('')
   const [csvFolderName, setCsvFolderName] = useState('openalex_csv')
   const [sqliteName, setSqliteName] = useState(
-    activeProject && activeProject !== 'default' ? `${activeProject}.db` : 'papers.db',
+    activeProject && activeProject !== 'default' ? `${activeProject}_enriched.db` : 'papers_enriched.db',
   )
   const [duckdbName, setDuckdbName] = useState(
-    activeProject && activeProject !== 'default' ? `${activeProject}.duckdb` : 'papers.duckdb',
+    activeProject && activeProject !== 'default' ? `${activeProject}_enriched.duckdb` : 'papers_enriched.duckdb',
   )
   const [sqlName, setSqlName] = useState(
-    activeProject && activeProject !== 'default' ? `${activeProject}_dump.sql` : 'papers_dump.sql',
+    activeProject && activeProject !== 'default' ? `${activeProject}_enriched.sql` : 'papers_enriched.sql',
   )
   const [createSQLite, setCreateSQLite] = useState(true)
   const [createDuckDB, setCreateDuckDB] = useState(true)
@@ -152,6 +156,8 @@ export function Export() {
   const [copiedLogs, setCopiedLogs] = useState(false)
 
   const logsEndRef = useRef<HTMLDivElement | null>(null)
+  const exportConsoleContainerRef = useRef<HTMLDivElement | null>(null)
+  const isExportScrolledUpRef = useRef(false)
   const pollIntervalRef = useRef<ReturnType<typeof setInterval> | null>(null)
 
   const [showOlderArchives, setShowOlderArchives] = useState(false)
@@ -250,13 +256,13 @@ export function Export() {
   // Update filenames when activeProject changes
   useEffect(() => {
     if (activeProject && activeProject !== 'default') {
-      setSqliteName(`${activeProject}.db`)
-      setDuckdbName(`${activeProject}.duckdb`)
-      setSqlName(`${activeProject}_dump.sql`)
+      setSqliteName(`${activeProject}_enriched.db`)
+      setDuckdbName(`${activeProject}_enriched.duckdb`)
+      setSqlName(`${activeProject}_enriched.sql`)
     } else {
-      setSqliteName('papers.db')
-      setDuckdbName('papers.duckdb')
-      setSqlName('papers_dump.sql')
+      setSqliteName('papers_enriched.db')
+      setDuckdbName('papers_enriched.duckdb')
+      setSqlName('papers_enriched.sql')
     }
   }, [activeProject])
 
@@ -288,10 +294,11 @@ export function Export() {
     fetchFiles()
   }, [fetchFiles])
 
-  // Scroll to bottom of logs when updated
+  // Auto-scroll logs to bottom inside the console box only (without hijacking page scroll)
   useEffect(() => {
-    if (logsEndRef.current) {
-      logsEndRef.current.scrollIntoView({ behavior: 'smooth' })
+    const el = exportConsoleContainerRef.current
+    if (el && !isExportScrolledUpRef.current) {
+      el.scrollTop = el.scrollHeight
     }
   }, [exportLogs])
 
@@ -550,7 +557,14 @@ export function Export() {
         </div>
 
         <div className="flex items-center gap-2.5 shrink-0 flex-wrap">
-          
+          <Link
+            to="/relevance"
+            className="flex items-center gap-1.5 px-3 py-1.5 rounded text-xs font-mono font-bold border border-purple-200 dark:border-purple-800 bg-purple-50 dark:bg-purple-950/30 text-purple-700 dark:text-purple-300 hover:bg-purple-100 dark:hover:bg-purple-900/50 cursor-pointer transition shadow-xs"
+            title="Open Relevance Check Studio (BERT on Kaggle)"
+          >
+            <Sparkles className="h-3 w-3 text-purple-600 dark:text-purple-400" />
+            <span>Relevance Check (BERT) &rarr;</span>
+          </Link>
           <button
             type="button"
             onClick={fetchFiles}
@@ -665,11 +679,11 @@ export function Export() {
                 value={sqliteName}
                 onChange={(e) => setSqliteName(e.target.value)}
                 disabled={exportRunning || !createSQLite}
-                placeholder={`${activeProject || 'papers'}.db`}
+                placeholder={`${activeProject || 'papers'}_enriched.db`}
                 className="font-mono text-xs px-3 py-2 border border-zinc-200 dark:border-zinc-800 rounded bg-white dark:bg-zinc-900 text-zinc-900 dark:text-zinc-100 focus:outline-none focus:border-emerald-500 disabled:opacity-50"
               />
               <span className="text-[10px] font-mono text-emerald-700 dark:text-emerald-400">
-                Location: <code>data/db/{sqliteName || `${activeProject || 'papers'}.db`}</code> •{' '}
+                Location: <code>data/db/{sqliteName || `${activeProject || 'papers'}_enriched.db`}</code> •{' '}
                 <strong>
                   Compatible with DB Browser for SQLite, VS Code SQL Viewer, and DBeaver (no
                   password required).
@@ -700,11 +714,11 @@ export function Export() {
                 value={duckdbName}
                 onChange={(e) => setDuckdbName(e.target.value)}
                 disabled={exportRunning || !createDuckDB}
-                placeholder="papers.duckdb"
+                placeholder="papers_enriched.duckdb"
                 className="font-mono text-xs px-3 py-2 border border-zinc-200 dark:border-zinc-800 rounded bg-white dark:bg-zinc-900 text-zinc-900 dark:text-zinc-100 focus:outline-none focus:border-zinc-400 disabled:opacity-50"
               />
               <span className="text-[10px] font-mono text-zinc-400">
-                Location: <code>data/db/{duckdbName || 'papers.duckdb'}</code> (includes automated
+                Location: <code>data/db/{duckdbName || 'papers_enriched.duckdb'}</code> (includes automated
                 B-Tree indexes)
               </span>
             </div>
@@ -732,12 +746,50 @@ export function Export() {
                 value={sqlName}
                 onChange={(e) => setSqlName(e.target.value)}
                 disabled={exportRunning || !createSQL}
-                placeholder="papers_dump.sql"
+                placeholder="papers_enriched.sql"
                 className="font-mono text-xs px-3 py-2 border border-zinc-200 dark:border-zinc-800 rounded bg-white dark:bg-zinc-900 text-zinc-900 dark:text-zinc-100 focus:outline-none focus:border-zinc-400 disabled:opacity-50"
               />
               <span className="text-[10px] font-mono text-zinc-400">
-                Location: <code>data/sql/{sqlName || 'papers_dump.sql'}</code> (schema + insert
+                Location: <code>data/sql/{sqlName || 'papers_enriched.sql'}</code> (schema + insert
                 statements)
+              </span>
+            </div>
+
+            {/* Journal Quality Enrichment Pipeline Integration */}
+            <div className="flex flex-col gap-2 p-3.5 rounded border border-purple-200 dark:border-purple-900/60 bg-purple-50/30 dark:bg-purple-950/20">
+              <div className="flex items-center justify-between">
+                <div className="flex items-center gap-1.5">
+                  <Sparkles className="h-3.5 w-3.5 text-purple-600 dark:text-purple-400" />
+                  <span className="text-[10px] font-mono font-bold uppercase tracking-wider text-purple-900 dark:text-purple-300">
+                    Journal Quality Enrichment
+                  </span>
+                </div>
+                <span className="px-1.5 py-0.5 rounded text-[9px] font-mono font-bold uppercase bg-purple-100 dark:bg-purple-950/80 text-purple-700 dark:text-purple-300 border border-purple-300 dark:border-purple-800">
+                  {filesData.enrich_dictionary || 'Quality_journals_v11.csv'}
+                </span>
+              </div>
+              <p className="text-[11px] text-zinc-600 dark:text-zinc-400 leading-relaxed">
+                Automatically enriches the <code>papers</code> table via ISSN &amp; journal name matching across all exported formats:
+              </p>
+              <div className="flex flex-wrap gap-1">
+                {[
+                  'openalex_journal_id',
+                  'journal_category',
+                  'is_in_top_journal_dictionary',
+                  'is_top_10pct_journal_list',
+                  'is_top_1pct_journal_list',
+                  'journal_match_method',
+                ].map((col) => (
+                  <span
+                    key={col}
+                    className="px-1.5 py-0.5 rounded text-[9px] font-mono bg-white dark:bg-zinc-900 border border-purple-200 dark:border-purple-900 text-purple-700 dark:text-purple-300"
+                  >
+                    +{col}
+                  </span>
+                ))}
+              </div>
+              <span className="text-[10px] font-mono text-zinc-400">
+                Applied in-place to CSV (<code>papers.csv</code>), DuckDB (<code>.duckdb</code>), and SQLite (<code>.db</code>).
               </span>
             </div>
 
@@ -1311,7 +1363,17 @@ export function Export() {
           )}
 
           {/* Terminal Logs Output */}
-          <div className="w-full h-80 bg-zinc-950 text-zinc-300 font-mono text-[11px] p-4 rounded border border-zinc-800 overflow-y-auto shadow-inner flex flex-col gap-1 select-text">
+          <div
+            ref={exportConsoleContainerRef}
+            onScroll={() => {
+              const el = exportConsoleContainerRef.current
+              if (el) {
+                const distFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight
+                isExportScrolledUpRef.current = distFromBottom > 40
+              }
+            }}
+            className="w-full h-80 bg-zinc-950 text-zinc-300 font-mono text-[11px] p-4 rounded border border-zinc-800 overflow-y-auto shadow-inner flex flex-col gap-1 select-text"
+          >
             {exportLogs.length === 0 ? (
               <div className="h-full flex items-center justify-center text-zinc-600 italic select-none">
                 Ready to execute. Click "Run Full Pipeline" to monitor live decomposition and
@@ -1328,6 +1390,8 @@ export function Export() {
                   colorClass = 'text-amber-400'
                 } else if (log.includes('[INFO]')) {
                   colorClass = 'text-blue-400'
+                } else if (log.includes('[ENRICH]')) {
+                  colorClass = 'text-purple-400 font-medium'
                 }
                 return (
                   <div key={idx} className={`leading-relaxed break-all ${colorClass}`}>
