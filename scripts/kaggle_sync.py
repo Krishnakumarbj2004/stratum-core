@@ -18,7 +18,7 @@ Requirements
 
 Examples
   python scripts/kaggle_sync.py --project uav --user krishnakumar22f300ds
-  python scripts/kaggle_sync.py --project uav --user krishnakumar22f300ds --notebook bert-9 \\
+  python scripts/kaggle_sync.py --project uav --user krishnakumar22f300ds --notebook bert-10 \\
          --notebook-file ../bert-10.ipynb          # push a local notebook version
   python scripts/kaggle_sync.py --project uav --user krishnakumar22f300ds --skip-dataset   # re-run only
   python scripts/kaggle_sync.py ... --dry-run      # print the kaggle commands, change nothing
@@ -160,7 +160,7 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--project", required=True, help="Stratum project name")
     ap.add_argument("--user", required=True, help="Kaggle username")
-    ap.add_argument("--notebook", default="bert-9", help="Kaggle notebook slug (default bert-9)")
+    ap.add_argument("--notebook", default="bert-10", help="Kaggle notebook slug (default bert-10)")
     ap.add_argument("--notebook-file", help="local .ipynb to push as the notebook code (e.g. bert-10.ipynb)")
     ap.add_argument("--server", default="http://localhost:8080", help="Stratum server URL")
     ap.add_argument("--skip-dataset", action="store_true", help="don't upload data (reuse the dataset)")
