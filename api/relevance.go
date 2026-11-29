@@ -588,6 +588,26 @@ func (s *APIServer) handleRelevanceDownload(w http.ResponseWriter, r *http.Reque
 		http.Error(w, "Anchor file not found", http.StatusNotFound)
 		return
 
+	case "predictions", "run_report", "gold_template", "gold_labeled":
+		var target, name string
+		switch downloadType {
+		case "predictions":
+			target, name = s.relevancePredictionsPath(project), project+"_predictions.csv"
+		case "run_report":
+			target, name = filepath.Join(s.relevanceDir(project), "artifacts", "run_report.json"), project+"_run_report.json"
+		case "gold_template":
+			target, name = filepath.Join(s.relevanceDir(project), "artifacts", "gold_to_label.csv"), project+"_gold_to_label.csv"
+		case "gold_labeled":
+			target, name = filepath.Join(s.relevanceDir(project), "gold_labeled.csv"), project+"_gold_labeled.csv"
+		}
+		if target == "" || !fileExists(target) {
+			http.Error(w, "File not found", http.StatusNotFound)
+			return
+		}
+		w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="%s"`, name))
+		http.ServeFile(w, r, target)
+		return
+
 	default:
 		http.Error(w, "Invalid download type", http.StatusBadRequest)
 		return
@@ -614,51 +634,8 @@ func (s *APIServer) serveKaggleDatasetBundle(
 	defer zipWriter.Close()
 
 	// 1. Locate and add DuckDB file
-	var duckDBPath string
-	var duckDBName string
-
-	if requestedDB != "" && requestedDB != "." {
-		c1 := filepath.Join(dbBaseDir, requestedDB)
-		if fi, err := os.Stat(c1); err == nil && !fi.IsDir() {
-			duckDBPath = c1
-			duckDBName = requestedDB
-		} else {
-			c2 := filepath.Join(projBaseDir, "data", requestedDB)
-			if fi2, err2 := os.Stat(c2); err2 == nil && !fi2.IsDir() {
-				duckDBPath = c2
-				duckDBName = requestedDB
-			}
-		}
-	}
-
-	if duckDBPath == "" {
-		// Auto search in dbBaseDir and dataDir
-		candidates := []string{
-			filepath.Join(dbBaseDir, fmt.Sprintf("%s.duckdb", project)),
-			filepath.Join(dbBaseDir, fmt.Sprintf("%s.db", project)),
-			filepath.Join(projBaseDir, "data", fmt.Sprintf("%s.duckdb", project)),
-			filepath.Join(projBaseDir, "data", fmt.Sprintf("%s.db", project)),
-			papersDBPath,
-		}
-		for _, c := range candidates {
-			if fi, err := os.Stat(c); err == nil && !fi.IsDir() {
-				// Verify not SQLite
-				isSQLite := false
-				if f, err := os.Open(c); err == nil {
-					hdr := make([]byte, 16)
-					if n, _ := f.Read(hdr); n >= 15 && string(hdr[:15]) == "SQLite format 3" {
-						isSQLite = true
-					}
-					f.Close()
-				}
-				if !isSQLite {
-					duckDBPath = c
-					duckDBName = filepath.Base(c)
-					break
-				}
-			}
-		}
-	}
+	duckDBPath := resolveRelevanceDuckDB(project, requestedDB, projBaseDir, dbBaseDir, papersDBPath)
+	duckDBName := filepath.Base(duckDBPath)
 
 	if duckDBPath != "" {
 		if f, err := os.Open(duckDBPath); err == nil {
@@ -978,6 +955,16 @@ func (s *APIServer) handleRelevanceUpload(w http.ResponseWriter, r *http.Request
 				_ = os.MkdirAll(filepath.Join(projBaseDir, "data"), 0755)
 				savedFilename = "topics.txt"
 				savedPath = filepath.Join(projBaseDir, "data", savedFilename)
+
+			case "gold":
+				if ext != ".csv" {
+					w.WriteHeader(http.StatusBadRequest)
+					json.NewEncoder(w).Encode(map[string]string{"error": "Gold labels must be the gold_to_label.csv file with the human_label column filled in (1 / 0)"})
+					return
+				}
+				_ = os.MkdirAll(s.relevanceDir(project), 0755)
+				savedFilename = "gold_labeled.csv"
+				savedPath = filepath.Join(s.relevanceDir(project), savedFilename)
 
 			default:
 				if ext == ".duckdb" || (ext == ".db" && !strings.Contains(origName, "config")) {
